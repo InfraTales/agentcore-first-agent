@@ -84,11 +84,40 @@ We broke each safeguard on purpose once and checked that a test failed. The list
 
 AgentCore and Bedrock have no free monthly allowance. In the example in [docs/cost.md](docs/cost.md), 10,000 conversations of three questions each cost about $77 a month in us-east-1. The model is about $74 of that. Runtime compute and memory together are about $2.25.
 
+## Failure modes and when not to use this
+
+This is a small, deliberately narrow sample. It fails closed in a few places, and some shapes of problem need a different design rather than a tweak here:
+
+| Situation | What happens | What to do instead |
+|---|---|---|
+| Deploy outside us-east-1, us-east-2 or us-west-2 | Synth stops with an error. The `us.` inference profile and AgentCore Memory are not both available elsewhere (Memory is not in us-west-1) | Pick one of the three Regions, or rework the model profile and memory choice first |
+| Caller lacks the invoke policy, or the model is not enabled / not in `infra/lib/models.ts` | `AccessDeniedException` from `InvokeAgentRuntime` or on Bedrock | Attach `InvokeAgentPolicy` to the backend role only; check model access and the profile mapping ([docs/runbook.md](docs/runbook.md)) |
+| Payload fails the schema (prompt not 1–4,000 characters, or unknown fields) | HTTP 424 `RuntimeClientError`, with a 400 in the runtime logs | Fix the payload; the schema is strict on purpose ([docs/security.md](docs/security.md)) |
+| Any other handler error | The caller gets the generic `The agent could not complete this request.`; AWS error text stays in the logs | Read the `invocation failed` log line for the real error |
+| A looping or long conversation hits 6 model turns or 20,000 tokens | The agent stops with a polite reply instead of finishing | Check `stopReason` in the logs; raise the limits only if real conversations need it |
+| Return requested for an order not delivered, delivered more than 30 days ago, or already returned | The conditional DynamoDB write refuses it; two concurrent requests cannot both succeed | This is the rule working as designed — handle the refusal in your app |
+| Prompt injection asking for another customer's order | The lookup runs in the signed-in customer's partition and returns "not found" | Nothing — but note there are no Bedrock Guardrails, so there is no content filtering on what the model says |
+| Transient `409 RetryableConflictException` | The call fails | Retry with backoff |
+
+Do not use this as-is when:
+
+- **End users call the agent directly.** Inbound auth is IAM only, and the backend sets the trusted `customerId` and owns the session-to-user mapping. Direct user access needs a JWT authorizer, with the customer ID taken from a validated token claim.
+- **Tools need private resources.** The runtime uses `PUBLIC` network mode and only calls AWS APIs. Private resources need VPC mode.
+- **You need long-term memory, streaming, or outside services.** Raw memory events expire after 30 days with no long-term strategies, replies do not stream, and the role has no AgentCore Identity actions for calling external services.
+- **Compliance needs a customer managed KMS key or content filtering.** Memory uses the default AWS owned key (changing it later replaces the memory) and no guardrail is attached. Add both if your rules ask for them.
+- **Cost must be zero while idle or per conversation.** AgentCore and Bedrock have no free monthly allowance; Runtime memory bills for the whole session including idle time, and every model call resends the prompt, tool definitions and history. See [docs/cost.md](docs/cost.md).
+
 ## More docs
 
 - [docs/security.md](docs/security.md): who can call the agent, what the agent can reach, and why
 - [docs/cost.md](docs/cost.md): the pricing model with a worked month
 - [docs/runbook.md](docs/runbook.md): logs, common errors and how to clean up
+- [docs/local-test-report.md](docs/local-test-report.md): the latest local test run, labelled local / not live
+
+## Part of an AgentCore series
+
+- [InfraTales/agentcore-mcp-gateway](https://github.com/InfraTales/agentcore-mcp-gateway): the MCP gateway companion in this AgentCore series
+- [InfraTales/agent-evals-ci](https://github.com/InfraTales/agent-evals-ci): evaluating an agent in CI, the companion for checking agent behaviour before deploy
 
 ## License
 
@@ -96,4 +125,4 @@ The code is MIT-0 licensed, as the [LICENSE](LICENSE) file states.
 
 ---
 
-Created by Rahul Ladumor / InfraTales
+Created by [Rahul Ladumor](https://rahulladumor.com) / [InfraTales](https://github.com/InfraTales)
